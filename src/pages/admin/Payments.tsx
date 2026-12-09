@@ -8,17 +8,28 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
-import { Plus, CheckCircle2, QrCode, Shield, AlertTriangle, Clock, FileText } from "lucide-react";
+import { Plus, CheckCircle2, QrCode, Shield, AlertTriangle, Clock, FileText, Copy } from "lucide-react";
 import { motion } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
 import { apiFetch } from "@/lib/api";
 import { formatCurrency, type Currency } from "@/lib/currency";
+import { useAuthUser } from "@/hooks/useAuth";
+import {
+  MANUAL_PAYMENT_TYPES,
+  REQUEST_PAYMENT_TYPES,
+  isEmailScannerPaymentType,
+  isValidEmail,
+  buildPaymentScannerUrl,
+  getQrCodeImageUrl,
+  openPaymentGateway,
+} from "@/lib/paymentScanner";
 import Pagination from "@/components/Pagination";
 
 interface Payment {
   id: string; projectId: string; projectName: string | null; clientName: string | null;
   amount: number; currency: string; status: string; qrToken: string | null;
   isUsed: boolean; screenshotUrl: string | null; note: string | null;
+  paymentType?: string; paymentEmail?: string; scannerUrl?: string;
   verificationStep: number; firstVerifiedAt: string | null; secondVerifiedAt: string | null;
   createdAt: string;
 }
@@ -54,15 +65,24 @@ export default function Payments() {
   const [rejectPayment, setRejectPayment] = useState<Payment | null>(null);
   const [rejectReasonText, setRejectReasonText] = useState("");
   const [selectedCurrency, setSelectedCurrency] = useState("INR");
+  const [requestProjectId, setRequestProjectId] = useState("");
+  const [requestAmount, setRequestAmount] = useState("");
+  const [requestNote, setRequestNote] = useState("");
+  const [requestPaymentType, setRequestPaymentType] = useState("UPI/GPay");
+  const [requestPaymentEmail, setRequestPaymentEmail] = useState("");
+  const [showRequestScanner, setShowRequestScanner] = useState(false);
 
   const [isManualDialogOpen, setIsManualDialogOpen] = useState(false);
   const [selectedManualProject, setSelectedManualProject] = useState<ProjectItem | null>(null);
   const [manualPaymentType, setManualPaymentType] = useState("Bank Transfer");
   const [manualAmount, setManualAmount] = useState("");
   const [manualNote, setManualNote] = useState("");
+  const [manualPaymentEmail, setManualPaymentEmail] = useState("");
+  const [showManualScanner, setShowManualScanner] = useState(false);
 
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { data: authUser } = useAuthUser();
 
   const { data: paymentsData, isLoading } = useQuery<PaymentsResp>({
     queryKey: ["payments", page],
@@ -91,6 +111,12 @@ export default function Payments() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["payments"] });
       setIsDialogOpen(false);
+      setRequestProjectId("");
+      setRequestAmount("");
+      setRequestNote("");
+      setRequestPaymentType("UPI/GPay");
+      setRequestPaymentEmail("");
+      setShowRequestScanner(false);
       toast({ title: "Payment Request Created", description: "Request has been recorded." });
     },
     onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
@@ -145,7 +171,7 @@ export default function Payments() {
   });
 
   const recordManualPayment = useMutation({
-    mutationFn: (body: { projectId: string; amount: number; paymentType: string; note: string; currency: string }) =>
+    mutationFn: (body: { projectId: string; amount: number; paymentType: string; note: string; currency: string; paymentEmail?: string; scannerUrl?: string }) =>
       apiFetch("/payments/manual", {
         method: "POST",
         body: JSON.stringify(body),
@@ -159,10 +185,39 @@ export default function Payments() {
       setManualPaymentType("Bank Transfer");
       setManualAmount("");
       setManualNote("");
+      setManualPaymentEmail("");
+      setShowManualScanner(false);
       toast({ title: "Manual Payment Recorded ✅", description: "Payment has been recorded and project credited." });
     },
     onError: (e: Error) => toast({ title: "Recording Failed", description: e.message, variant: "destructive" }),
   });
+
+  const isEmailScannerType = isEmailScannerPaymentType(manualPaymentType);
+
+  const openManualDialog = (project: ProjectItem) => {
+    setSelectedManualProject(project);
+    setManualAmount("");
+    setManualPaymentType("Bank Transfer");
+    setManualNote("");
+    setManualPaymentEmail("");
+    setShowManualScanner(false);
+    setIsManualDialogOpen(true);
+  };
+
+  const getManualScannerData = () => {
+    if (!selectedManualProject || !manualPaymentEmail.trim() || !manualAmount || Number(manualAmount) <= 0) {
+      return null;
+    }
+    return buildPaymentScannerUrl({
+      paymentType: manualPaymentType,
+      email: manualPaymentEmail,
+      upiId: (authUser as any)?.upiId,
+      amount: manualAmount,
+      currency: selectedManualProject.currency,
+      projectName: selectedManualProject.name,
+      companyName: authUser?.company,
+    });
+  };
 
   const handleManualSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -175,24 +230,112 @@ export default function Payments() {
       toast({ title: "Please enter a valid amount", variant: "destructive" });
       return;
     }
-    recordManualPayment.mutate({
-      projectId: selectedManualProject.id,
-      amount: Number(manualAmount),
-      paymentType: manualPaymentType,
-      note: manualNote,
-      currency: selectedManualProject.currency,
+    if (isEmailScannerType && (!manualPaymentEmail.trim() || !isValidEmail(manualPaymentEmail))) {
+      toast({ title: `Please enter a valid ${manualPaymentType} email`, variant: "destructive" });
+      return;
+    }
+    const scannerUrl = isEmailScannerType ? (getManualScannerData() || undefined) : undefined;
+    const capturedType = manualPaymentType;
+    const capturedEmail = manualPaymentEmail.trim();
+    const capturedAmount = Number(manualAmount);
+    const capturedProject = selectedManualProject;
+
+    recordManualPayment.mutate(
+      {
+        projectId: capturedProject.id,
+        amount: capturedAmount,
+        paymentType: capturedType,
+        note: manualNote,
+        currency: capturedProject.currency,
+        paymentEmail: isEmailScannerType ? capturedEmail : undefined,
+        scannerUrl,
+      },
+      {
+        onSuccess: () => {
+          if (isEmailScannerPaymentType(capturedType)) {
+            openPaymentGateway({
+              paymentType: capturedType,
+              email: capturedEmail,
+              amount: capturedAmount,
+              currency: capturedProject.currency,
+              projectName: capturedProject.name,
+              companyName: authUser?.company,
+              upiId: (authUser as any)?.upiId,
+              razorpayKeyId: (authUser as any)?.razorpayKeyId,
+            });
+          }
+        },
+      }
+    );
+  };
+
+  const isRequestEmailType = isEmailScannerPaymentType(requestPaymentType);
+
+  const getRequestScannerData = () => {
+    const project = projectsData?.data?.find(p => p.id === requestProjectId);
+    if (!requestPaymentEmail.trim() || !requestAmount || Number(requestAmount) <= 0) {
+      return null;
+    }
+    return buildPaymentScannerUrl({
+      paymentType: requestPaymentType,
+      email: requestPaymentEmail,
+      upiId: (authUser as any)?.upiId,
+      amount: requestAmount,
+      currency: selectedCurrency,
+      projectName: project?.name || "Project Payment",
+      companyName: authUser?.company,
     });
   };
 
   const handleCreate = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const fd = new FormData(e.currentTarget);
-    createPayment.mutate({
-      projectId: fd.get("projectId") as string,
-      amount: Number(fd.get("amount")),
-      currency: selectedCurrency,
-      note: fd.get("note") || undefined,
-    });
+    if (!requestProjectId) {
+      toast({ title: "Please select a project", variant: "destructive" });
+      return;
+    }
+    if (!requestAmount || Number(requestAmount) <= 0) {
+      toast({ title: "Please enter a valid amount", variant: "destructive" });
+      return;
+    }
+    if (isRequestEmailType && (!requestPaymentEmail.trim() || !isValidEmail(requestPaymentEmail))) {
+      toast({ title: `Please enter a valid ${requestPaymentType} email`, variant: "destructive" });
+      return;
+    }
+
+    const project = projectsData?.data?.find(p => p.id === requestProjectId);
+    const scannerUrl = isRequestEmailType ? (getRequestScannerData() || undefined) : undefined;
+    const capturedType = requestPaymentType;
+    const capturedEmail = requestPaymentEmail.trim();
+    const capturedAmount = Number(requestAmount);
+    const capturedCurrency = selectedCurrency;
+
+    createPayment.mutate(
+      {
+        projectId: requestProjectId,
+        amount: capturedAmount,
+        currency: capturedCurrency,
+        note: requestNote || undefined,
+        paymentType: capturedType,
+        paymentEmail: isRequestEmailType ? capturedEmail : undefined,
+        scannerUrl,
+      },
+      {
+        onSuccess: () => {
+          if (isEmailScannerPaymentType(capturedType)) {
+            openPaymentGateway({
+              paymentType: capturedType,
+              email: capturedEmail,
+              amount: capturedAmount,
+              currency: capturedCurrency,
+              projectName: project?.name || "Project Payment",
+              companyName: authUser?.company,
+              upiId: (authUser as any)?.upiId,
+              razorpayKeyId: (authUser as any)?.razorpayKeyId,
+            });
+          }
+        },
+      }
+    );
   };
 
   const getImageUrl = (url: string | null) => {
@@ -218,12 +361,18 @@ export default function Payments() {
               <Plus className="w-4 h-4 mr-2" /> Request Payment
             </Button>
           </DialogTrigger>
-          <DialogContent className="max-w-md">
+          <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
             <DialogHeader><DialogTitle>Create Payment Request</DialogTitle></DialogHeader>
             <form onSubmit={handleCreate} className="space-y-4 pt-4">
               <div className="space-y-2">
                 <Label>Project</Label>
-                <select name="projectId" required defaultValue="" className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring">
+                <select
+                  name="projectId"
+                  required
+                  value={requestProjectId}
+                  onChange={(e) => setRequestProjectId(e.target.value)}
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                >
                   <option value="" disabled>Select a project</option>
                   {projectsData?.data?.map(p => (
                     <option key={p.id} value={p.id}>{p.name} — {p.clientName}</option>
@@ -233,7 +382,16 @@ export default function Payments() {
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label>Amount</Label>
-                  <Input type="number" name="amount" required min="1" step="0.01" placeholder="0.00" />
+                  <Input
+                    type="number"
+                    name="amount"
+                    value={requestAmount}
+                    onChange={(e) => setRequestAmount(e.target.value)}
+                    required
+                    min="1"
+                    step="0.01"
+                    placeholder="0.00"
+                  />
                 </div>
                 <div className="space-y-2">
                   <Label>Currency</Label>
@@ -247,13 +405,126 @@ export default function Payments() {
                 </div>
               </div>
               <div className="space-y-2">
+                <Label htmlFor="requestPaymentType">Payment Gateway / Type *</Label>
+                <Select
+                  value={requestPaymentType}
+                  onValueChange={(val) => {
+                    setRequestPaymentType(val);
+                    setShowRequestScanner(false);
+                    if (val === "Razorpay") {
+                      setRequestPaymentEmail((authUser as any)?.razorpayEmail || "");
+                    } else if (val === "PayPal") {
+                      setRequestPaymentEmail((authUser as any)?.paypalEmail || "");
+                    } else {
+                      setRequestPaymentEmail("");
+                    }
+                  }}
+                >
+                  <SelectTrigger id="requestPaymentType">
+                    <SelectValue placeholder="Select Payment Gateway" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {REQUEST_PAYMENT_TYPES.map((type) => (
+                      <SelectItem key={type} value={type}>
+                        {type === "UPI/GPay" ? "UPI / GPay" : type}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {isRequestEmailType && (
+                <div className="space-y-3">
+                  <div className="space-y-2">
+                    <Label htmlFor="requestPaymentEmail">{requestPaymentType} Email *</Label>
+                    <div className="flex gap-2">
+                      <Input
+                        id="requestPaymentEmail"
+                        type="email"
+                        value={requestPaymentEmail}
+                        onChange={(e) => {
+                          setRequestPaymentEmail(e.target.value);
+                          setShowRequestScanner(false);
+                        }}
+                        required
+                        placeholder={`Enter ${requestPaymentType} email`}
+                      />
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        className="shrink-0"
+                        onClick={() => {
+                          if (!requestAmount || Number(requestAmount) <= 0) {
+                            toast({
+                              title: "Enter amount first",
+                              description: "Please enter a valid payment amount to generate the scanner.",
+                              variant: "destructive",
+                            });
+                            return;
+                          }
+                          if (!requestPaymentEmail.trim() || !isValidEmail(requestPaymentEmail)) {
+                            toast({
+                              title: "Invalid email",
+                              description: `Please enter a valid ${requestPaymentType} email address.`,
+                              variant: "destructive",
+                            });
+                            return;
+                          }
+                          setShowRequestScanner(true);
+                        }}
+                      >
+                        <QrCode className="w-4 h-4 mr-1.5" />
+                        Generate Scanner
+                      </Button>
+                    </div>
+                  </div>
+
+                  {showRequestScanner && (() => {
+                    const scannerData = getRequestScannerData();
+                    if (!scannerData) return null;
+                    return (
+                      <div className="rounded-xl border border-border bg-muted/40 p-4 flex flex-col items-center gap-3 text-center">
+                        <div className="text-xs font-semibold text-foreground">
+                          {requestPaymentType} Payment Scanner
+                        </div>
+                        <div className="p-3 bg-white rounded-lg shadow-sm border border-border">
+                          <img
+                            src={getQrCodeImageUrl(scannerData, 180)}
+                            alt={`${requestPaymentType} Payment QR Scanner`}
+                            className="w-40 h-40 mx-auto"
+                          />
+                        </div>
+                        <div className="w-full space-y-1 text-xs bg-background/80 rounded-lg p-2.5 border border-border/60">
+                          <div className="flex justify-between">
+                            <span className="text-muted-foreground">Email:</span>
+                            <span className="font-medium text-foreground break-all">{requestPaymentEmail.trim()}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-muted-foreground">Amount:</span>
+                            <span className="font-bold text-primary">
+                              {formatCurrency(Number(requestAmount), selectedCurrency as Currency)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
+              <div className="space-y-2">
                 <Label>Note (Optional)</Label>
-                <Input name="note" placeholder="e.g. 50% Upfront deposit" />
+                <Input
+                  name="note"
+                  value={requestNote}
+                  onChange={(e) => setRequestNote(e.target.value)}
+                  placeholder="e.g. 50% Upfront deposit"
+                />
               </div>
               <div className="pt-2 flex justify-end gap-3">
                 <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>Cancel</Button>
                 <Button type="submit" disabled={createPayment.isPending}>
-                  {createPayment.isPending ? "Generating..." : "Generate Request"}
+                  {createPayment.isPending ? "Generating..." : isRequestEmailType ? `Pay via ${requestPaymentType}` : "Generate Request"}
                 </Button>
               </div>
             </form>
@@ -359,7 +630,7 @@ export default function Payments() {
                         <p className="text-xs text-muted-foreground">{project.name}</p>
                       </div>
                       <Button size="sm" variant="outline" className="border-amber-500 text-amber-600 hover:bg-amber-500/10 text-xs h-8 px-3 shrink-0"
-                        onClick={() => { setSelectedManualProject(project); setManualAmount(""); setManualPaymentType("Bank Transfer"); setManualNote(""); setIsManualDialogOpen(true); }}>
+                        onClick={() => openManualDialog(project)}>
                         Record
                       </Button>
                     </div>
@@ -401,7 +672,7 @@ export default function Payments() {
                         <td className="px-4 py-3 text-sm font-black text-amber-600 dark:text-amber-400">{formatCurrency(due, project.currency as Currency)}</td>
                         <td className="px-4 py-3 text-right">
                           <Button size="sm" variant="outline" className="border-amber-500 text-amber-600 hover:bg-amber-500/10 text-xs h-8 px-3"
-                            onClick={() => { setSelectedManualProject(project); setManualAmount(""); setManualPaymentType("Bank Transfer"); setManualNote(""); setIsManualDialogOpen(true); }}>
+                            onClick={() => openManualDialog(project)}>
                             Record Payment
                           </Button>
                         </td>
@@ -757,7 +1028,7 @@ export default function Payments() {
 
       {/* Record Manual Payment Dialog */}
       <Dialog open={isManualDialogOpen} onOpenChange={(open) => !open && setIsManualDialogOpen(false)}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="font-serif text-xl">Record Manual Payment</DialogTitle>
           </DialogHeader>
@@ -800,19 +1071,123 @@ export default function Payments() {
 
               <div className="space-y-2">
                 <Label htmlFor="manualPaymentType">Payment Type *</Label>
-                <Select value={manualPaymentType} onValueChange={setManualPaymentType}>
+                <Select
+                  value={manualPaymentType}
+                  onValueChange={(val) => {
+                    setManualPaymentType(val);
+                    setShowManualScanner(false);
+                    if (val === "Razorpay") {
+                      setManualPaymentEmail((authUser as any)?.razorpayEmail || "");
+                    } else if (val === "PayPal") {
+                      setManualPaymentEmail((authUser as any)?.paypalEmail || "");
+                    } else {
+                      setManualPaymentEmail("");
+                    }
+                  }}
+                >
                   <SelectTrigger id="manualPaymentType">
                     <SelectValue placeholder="Select Payment Type" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="Cash">Cash</SelectItem>
-                    <SelectItem value="Bank Transfer">Bank Transfer</SelectItem>
-                    <SelectItem value="UPI/GPay">UPI / GPay</SelectItem>
-                    <SelectItem value="PayPal">PayPal</SelectItem>
-                    <SelectItem value="Cheque">Cheque</SelectItem>
+                    {MANUAL_PAYMENT_TYPES.map((type) => (
+                      <SelectItem key={type} value={type}>
+                        {type === "UPI/GPay" ? "UPI / GPay" : type}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
+
+              {isEmailScannerType && (
+                <div className="space-y-3">
+                  <div className="space-y-2">
+                    <Label htmlFor="manualPaymentEmail">{manualPaymentType} Email *</Label>
+                    <div className="flex gap-2">
+                      <Input
+                        id="manualPaymentEmail"
+                        type="email"
+                        value={manualPaymentEmail}
+                        onChange={(e) => {
+                          setManualPaymentEmail(e.target.value);
+                          setShowManualScanner(false);
+                        }}
+                        required
+                        placeholder={`Enter ${manualPaymentType} email`}
+                      />
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        className="shrink-0"
+                        onClick={() => {
+                          if (!manualAmount || Number(manualAmount) <= 0) {
+                            toast({
+                              title: "Enter amount first",
+                              description: "Please enter a valid payment amount to generate the scanner.",
+                              variant: "destructive",
+                            });
+                            return;
+                          }
+                          if (!manualPaymentEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(manualPaymentEmail.trim())) {
+                            toast({
+                              title: "Invalid email",
+                              description: `Please enter a valid ${manualPaymentType} email address.`,
+                              variant: "destructive",
+                            });
+                            return;
+                          }
+                          setShowManualScanner(true);
+                        }}
+                      >
+                        <QrCode className="w-4 h-4 mr-1.5" />
+                        Generate Scanner
+                      </Button>
+                    </div>
+                  </div>
+
+                  {showManualScanner && (() => {
+                    const scannerData = getManualScannerData();
+                    if (!scannerData) return null;
+                    return (
+                      <div className="rounded-xl border border-border bg-muted/40 p-4 flex flex-col items-center gap-3 text-center">
+                        <div className="text-xs font-semibold text-foreground">
+                          {manualPaymentType} Payment Scanner
+                        </div>
+                        <div className="p-3 bg-white rounded-lg shadow-sm border border-border">
+                          <img
+                            src={getQrCodeImageUrl(scannerData, 180)}
+                            alt={`${manualPaymentType} Payment QR Scanner`}
+                            className="w-40 h-40 mx-auto"
+                          />
+                        </div>
+                        <div className="w-full space-y-1 text-xs bg-background/80 rounded-lg p-2.5 border border-border/60">
+                          <div className="flex justify-between">
+                            <span className="text-muted-foreground">Email:</span>
+                            <span className="font-medium text-foreground break-all">{manualPaymentEmail.trim()}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-muted-foreground">Amount:</span>
+                            <span className="font-bold text-primary">
+                              {formatCurrency(Number(manualAmount), selectedManualProject.currency as Currency)}
+                            </span>
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="w-full text-xs h-8"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(scannerData);
+                            toast({ title: "Scanner Link Copied", description: "Payment link copied to clipboard." });
+                          }}
+                        >
+                          <Copy className="w-3.5 h-3.5 mr-1.5" /> Copy Payment Link
+                        </Button>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
 
               <div className="space-y-2">
                 <Label htmlFor="manualNote">Notes / Reference *</Label>
@@ -828,7 +1203,11 @@ export default function Payments() {
               <div className="pt-2 flex justify-end gap-3">
                 <Button type="button" variant="outline" onClick={() => setIsManualDialogOpen(false)}>Cancel</Button>
                 <Button type="submit" disabled={recordManualPayment.isPending} className="bg-primary text-primary-foreground">
-                  {recordManualPayment.isPending ? "Recording..." : "Record Payment"}
+                  {recordManualPayment.isPending
+                    ? "Recording..."
+                    : isEmailScannerType
+                      ? `Pay via ${manualPaymentType}`
+                      : "Record Payment"}
                 </Button>
               </div>
             </form>

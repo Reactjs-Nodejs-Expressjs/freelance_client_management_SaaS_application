@@ -35,6 +35,7 @@ import FeedbackForm from "./pages/client/FeedbackForm";
 import AdminFeedback from "./pages/admin/Feedback";
 import Home from "./pages/Home";
 import Showcase from "./pages/Showcase";
+import PaymentGateway from "./pages/PaymentGateway";
 import logo from "@/assets/logo.jpg";
 
 const queryClient = new QueryClient({
@@ -107,6 +108,7 @@ function Router() {
       <Route path="/" component={Home} />
       <Route path="/showcase" component={Showcase} />
       <Route path="/login" component={Login} />
+      <Route path="/payment-gateway" component={PaymentGateway} />
       <Route path="/feedback" component={FeedbackForm} />
 
       {/* Client routes — must come before "/" catch-all */}

@@ -12,6 +12,14 @@ import { useToast } from "@/hooks/use-toast";
 import { apiFetch, apiUpload } from "@/lib/api";
 import { useAuthUser } from "@/hooks/useAuth";
 import { formatCurrency, type Currency } from "@/lib/currency";
+import {
+  CLIENT_PAYMENT_METHODS,
+  isEmailScannerPaymentType,
+  isValidEmail,
+  buildPaymentScannerUrl,
+  getQrCodeImageUrl,
+  openPaymentGateway,
+} from "@/lib/paymentScanner";
 import { CreditCard, QrCode, UploadCloud, CheckCircle2, AlertCircle, ArrowRight, FileText, Download, Image as ImageIcon, Printer, FileDown, Clock } from "lucide-react";
 import { motion } from "framer-motion";
 
@@ -24,6 +32,7 @@ interface Payment {
   id: string; projectId: string; projectName: string | null; clientName: string | null;
   amount: number; currency: string; status: string; qrToken: string | null;
   isUsed: boolean; screenshotUrl: string | null; note: string | null; createdAt: string;
+  paymentType?: string; paymentEmail?: string; scannerUrl?: string;
   firstVerifiedAt?: string | null; secondVerifiedAt?: string | null;
   rejectReason?: string | null;
 }
@@ -69,6 +78,8 @@ export default function ClientPayments() {
   const [proofPayment, setProofPayment] = useState<Payment | null>(null);
   const [selectedPaymentId, setSelectedPaymentId] = useState<string>("");
   const [paymentType, setPaymentType] = useState<string>("GPay");
+  const [paymentEmail, setPaymentEmail] = useState<string>("");
+  const [qrMethod, setQrMethod] = useState<"UPI" | "Razorpay" | "PayPal">("UPI");
   const [note, setNote] = useState<string>("");
   const [screenshotUrl, setScreenshotUrl] = useState<string>("");
   const [customAmount, setCustomAmount] = useState<string>("");
@@ -95,7 +106,11 @@ export default function ClientPayments() {
     refetchInterval: 5000,
   });
 
-  const { data: adminInfo } = useQuery<{ name: string; email: string; phone: string; company: string; photoUrl: string; logoUrl: string; logoText: string; address: string }>({
+  const { data: adminInfo } = useQuery<{
+    name: string; email: string; phone: string; company: string; photoUrl: string;
+    logoUrl: string; logoText: string; address: string;
+    upiId?: string; razorpayEmail?: string; razorpayKeyId?: string; paypalEmail?: string;
+  }>({
     queryKey: ["admin-public-info"],
     queryFn: () => apiFetch<any>("/auth/admin-info"),
     enabled: !!user?.id,
@@ -211,9 +226,19 @@ export default function ClientPayments() {
 
     // Convert QR code image to base64 if it's not verified
     if (selectedInvoice.status !== "verified") {
-      const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=${encodeURIComponent(
-        `upi://pay?pa=akhilthadaka1@ybl&pn=Strategic%20Brand%20Solutions&cu=INR&am=${selectedInvoice.amount}`
-      )}`;
+      const payload =
+        selectedInvoice.scannerUrl ||
+        buildPaymentScannerUrl({
+          paymentType: selectedInvoice.paymentType || "UPI/GPay",
+          email: selectedInvoice.paymentEmail || "",
+          upiId: adminInfo?.upiId,
+          amount: selectedInvoice.amount,
+          currency: selectedInvoice.currency,
+          projectName: selectedInvoice.projectName || "Project Payment",
+          companyName: adminInfo?.company,
+        }) ||
+        "";
+      const qrCodeUrl = getQrCodeImageUrl(payload, 120);
       fetchAsDataUrl(qrCodeUrl).then(dataUrl => {
         if (dataUrl) setQrDataUrl(dataUrl);
       });
@@ -827,74 +852,132 @@ export default function ClientPayments() {
           <DialogHeader>
             <DialogTitle className="text-center font-serif text-lg">Scan & Pay</DialogTitle>
           </DialogHeader>
-          {activeQrPayment && (
-            <div className="py-4 flex flex-col items-center gap-4">
-              <p className="text-sm text-muted-foreground">
-                Scan the QR code below to complete the payment for your project.
-              </p>
-              <div className="p-4 bg-white rounded-xl shadow-lg border border-border">
-                <img
-                  src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(
-                    `upi://pay?pa=akhilthadaka1@ybl&pn=Strategic%20Brand%20Solutions&cu=INR&am=${qrAmount || activeQrPayment.amount}`
-                  )}`}
-                  alt="Payment QR Code"
-                  className="w-48 h-48 mx-auto"
-                />
-              </div>
-              <div className="w-full space-y-3 text-left bg-muted p-3 rounded-lg text-sm">
-                <div className="flex justify-between items-center">
-                  <span className="text-muted-foreground">Project Name:</span>
-                  <span className="font-semibold text-foreground">{activeQrPayment.projectName}</span>
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="qr-amount-edit" className="text-xs text-muted-foreground">Payment Amount ({activeQrPayment.currency})</Label>
-                  <Input
-                    id="qr-amount-edit"
-                    type="number"
-                    value={qrAmount}
-                    onChange={(e) => setQrAmount(e.target.value)}
-                    placeholder="Enter amount"
-                    className="h-8 text-sm font-semibold text-foreground bg-background"
-                  />
-                </div>
-                {activeQrPayment.note && (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Note:</span>
-                    <span className="font-medium text-foreground text-xs">{activeQrPayment.note}</span>
+          {activeQrPayment && (() => {
+            const activeEmail = qrMethod === "Razorpay"
+              ? (activeQrPayment.paymentEmail || adminInfo?.razorpayEmail || "")
+              : qrMethod === "PayPal"
+                ? (activeQrPayment.paymentEmail || adminInfo?.paypalEmail || "")
+                : "";
+            const qrPayload = buildPaymentScannerUrl({
+              paymentType: qrMethod === "UPI" ? "UPI/GPay" : qrMethod,
+              email: activeEmail,
+              upiId: adminInfo?.upiId,
+              amount: qrAmount || activeQrPayment.amount,
+              currency: activeQrPayment.currency,
+              projectName: activeQrPayment.projectName || "Project Payment",
+              companyName: adminInfo?.company,
+            }) || "";
+            const hasRazorpay = Boolean(adminInfo?.razorpayEmail || activeQrPayment.paymentType === "Razorpay");
+            const hasPayPal = Boolean(adminInfo?.paypalEmail || activeQrPayment.paymentType === "PayPal");
+
+            return (
+              <div className="py-4 flex flex-col items-center gap-4">
+                <p className="text-sm text-muted-foreground">
+                  Scan the QR code below to complete the payment for your project.
+                </p>
+                {(hasRazorpay || hasPayPal) && (
+                  <div className="flex gap-1.5 w-full justify-center">
+                    <Button type="button" size="sm" variant={qrMethod === "UPI" ? "default" : "outline"} className="h-7 text-xs" onClick={() => setQrMethod("UPI")}>
+                      UPI
+                    </Button>
+                    {hasRazorpay && (
+                      <Button type="button" size="sm" variant={qrMethod === "Razorpay" ? "default" : "outline"} className="h-7 text-xs" onClick={() => setQrMethod("Razorpay")}>
+                        Razorpay
+                      </Button>
+                    )}
+                    {hasPayPal && (
+                      <Button type="button" size="sm" variant={qrMethod === "PayPal" ? "default" : "outline"} className="h-7 text-xs" onClick={() => setQrMethod("PayPal")}>
+                        PayPal
+                      </Button>
+                    )}
                   </div>
                 )}
-                <div className="flex flex-col gap-1 pt-1.5 border-t border-border/50">
-                  <span className="text-[10px] text-muted-foreground font-mono truncate">
-                    UPI ID:
-                  </span>
-                  <span className="font-mono text-xs text-foreground bg-background px-2 py-1 rounded break-all select-all">
-                    akhilthadaka1@ybl
-                  </span>
+                <div className="p-4 bg-white rounded-xl shadow-lg border border-border">
+                  <img
+                    src={getQrCodeImageUrl(qrPayload, 220)}
+                    alt="Payment QR Code"
+                    className="w-48 h-48 mx-auto"
+                  />
+                </div>
+                <div className="w-full space-y-3 text-left bg-muted p-3 rounded-lg text-sm">
+                  <div className="flex justify-between items-center">
+                    <span className="text-muted-foreground">Project Name:</span>
+                    <span className="font-semibold text-foreground">{activeQrPayment.projectName}</span>
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="qr-amount-edit" className="text-xs text-muted-foreground">Payment Amount ({activeQrPayment.currency})</Label>
+                    <Input
+                      id="qr-amount-edit"
+                      type="number"
+                      value={qrAmount}
+                      onChange={(e) => setQrAmount(e.target.value)}
+                      placeholder="Enter amount"
+                      className="h-8 text-sm font-semibold text-foreground bg-background"
+                    />
+                  </div>
+                  {activeQrPayment.note && (
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Note:</span>
+                      <span className="font-medium text-foreground text-xs">{activeQrPayment.note}</span>
+                    </div>
+                  )}
+                  <div className="flex flex-col gap-1 pt-1.5 border-t border-border/50">
+                    <span className="text-[10px] text-muted-foreground font-mono truncate">
+                      {qrMethod === "UPI" ? "UPI ID:" : `${qrMethod} Email:`}
+                    </span>
+                    <span className="font-mono text-xs text-foreground bg-background px-2 py-1 rounded break-all select-all">
+                      {qrMethod === "UPI" ? (adminInfo?.upiId || "akhilthadaka1@ybl") : activeEmail}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex gap-2 w-full pt-2">
+                  <Button
+                    variant="outline"
+                    className="flex-1"
+                    onClick={() => setActiveQrPayment(null)}
+                  >
+                    Close
+                  </Button>
+                  {(qrMethod === "Razorpay" || qrMethod === "PayPal") && activeEmail && (
+                    <Button
+                      type="button"
+                      className="flex-1 bg-blue-600 hover:bg-blue-700 text-white"
+                      onClick={() =>
+                        openPaymentGateway({
+                          paymentType: qrMethod,
+                          email: activeEmail,
+                          amount: qrAmount || activeQrPayment.amount,
+                          currency: activeQrPayment.currency,
+                          projectName: activeQrPayment.projectName || "Project Payment",
+                          companyName: adminInfo?.company,
+                          upiId: adminInfo?.upiId,
+                          razorpayKeyId: adminInfo?.razorpayKeyId,
+                        })
+                      }
+                    >
+                      Pay {qrMethod}
+                    </Button>
+                  )}
+                  <Button
+                    className="flex-1 bg-primary text-primary-foreground"
+                    onClick={() => {
+                      setProofPayment(activeQrPayment);
+                      setCustomAmount(qrAmount);
+                      if (qrMethod === "Razorpay" || qrMethod === "PayPal") {
+                        setPaymentType(qrMethod);
+                        setPaymentEmail(activeEmail);
+                      }
+                      setNote("");
+                      setScreenshotUrl("");
+                      setActiveQrPayment(null);
+                    }}
+                  >
+                    Submit Proof
+                  </Button>
                 </div>
               </div>
-              <div className="flex gap-2 w-full pt-2">
-                <Button
-                  variant="outline"
-                  className="flex-1"
-                  onClick={() => setActiveQrPayment(null)}
-                >
-                  Close
-                </Button>
-                <Button
-                  className="flex-1 bg-primary text-primary-foreground"
-                  onClick={() => {
-                    setProofPayment(activeQrPayment);
-                    setCustomAmount(qrAmount);
-                    setNote("");
-                    setScreenshotUrl("");
-                    setActiveQrPayment(null);
-                  }}
-                >
-                  Submit Proof
-                </Button>
-              </div>
-            </div>
-          )}
+            );
+          })()}
         </DialogContent>
       </Dialog>
 
@@ -1157,7 +1240,7 @@ export default function ClientPayments() {
 
       {/* Submit Payment Proof Modal */}
       <Dialog open={proofPayment !== null} onOpenChange={(open) => !open && setProofPayment(null)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="font-serif text-lg">Submit Payment Proof</DialogTitle>
           </DialogHeader>
@@ -1169,6 +1252,21 @@ export default function ClientPayments() {
                 return;
               }
               const amountVal = customAmount ? parseFloat(customAmount) : proofPayment.amount;
+              const requiresEmail = isEmailScannerPaymentType(paymentType);
+              if (requiresEmail && (!paymentEmail.trim() || !isValidEmail(paymentEmail))) {
+                toast({ title: `Please enter a valid ${paymentType} email`, variant: "destructive" });
+                return;
+              }
+              const scannerUrl = buildPaymentScannerUrl({
+                paymentType,
+                email: paymentEmail,
+                upiId: adminInfo?.upiId,
+                amount: amountVal,
+                currency: proofPayment.currency ?? "INR",
+                projectName: proofPayment.projectName || "Project Payment",
+                companyName: adminInfo?.company,
+              }) || undefined;
+
               if (proofPayment.id === 'direct' || proofPayment.id.startsWith('temp-due-')) {
                 if (amountVal <= 0) {
                   toast({ title: "Please enter a valid amount", variant: "destructive" });
@@ -1178,6 +1276,8 @@ export default function ClientPayments() {
                 directPayMutation.mutate({
                   screenshotUrl,
                   paymentType,
+                  paymentEmail: requiresEmail ? paymentEmail.trim() : undefined,
+                  scannerUrl,
                   note: pId ? `Project Balance Payment${note ? ` - ${note}` : ''}` : note,
                   amount: amountVal,
                   currency: proofPayment.currency ?? 'INR',
@@ -1189,6 +1289,8 @@ export default function ClientPayments() {
                   body: {
                     screenshotUrl,
                     paymentType,
+                    paymentEmail: requiresEmail ? paymentEmail.trim() : undefined,
+                    scannerUrl,
                     note,
                     amount: amountVal,
                   }
@@ -1218,17 +1320,65 @@ export default function ClientPayments() {
                   <select
                     id="proof-method"
                     value={paymentType}
-                    onChange={(e) => setPaymentType(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPaymentType(val);
+                      if (val === "Razorpay") {
+                        setPaymentEmail(adminInfo?.razorpayEmail || "");
+                      } else if (val === "PayPal") {
+                        setPaymentEmail(adminInfo?.paypalEmail || "");
+                      } else {
+                        setPaymentEmail("");
+                      }
+                    }}
                     className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
                   >
-                    <option value="GPay">GPay</option>
-                    <option value="PhonePe">PhonePe</option>
-                    <option value="Paytm">Paytm</option>
-                    <option value="Bank Transfer">Bank Transfer</option>
-                    <option value="Other">Other</option>
+                    {CLIENT_PAYMENT_METHODS.map((method) => (
+                      <option key={method} value={method}>{method}</option>
+                    ))}
                   </select>
                 </div>
               </div>
+
+              {isEmailScannerPaymentType(paymentType) && (
+                <div className="space-y-2">
+                  <Label htmlFor="proof-email">{paymentType} Email *</Label>
+                  <Input
+                    id="proof-email"
+                    type="email"
+                    value={paymentEmail}
+                    onChange={(e) => setPaymentEmail(e.target.value)}
+                    required
+                    placeholder={`Enter ${paymentType} email`}
+                    className="h-9"
+                  />
+                  {isValidEmail(paymentEmail) && Number(customAmount || proofPayment.amount) > 0 && (() => {
+                    const scannerPayload = buildPaymentScannerUrl({
+                      paymentType,
+                      email: paymentEmail,
+                      amount: customAmount || proofPayment.amount,
+                      currency: proofPayment.currency,
+                      projectName: proofPayment.projectName || "Project Payment",
+                      companyName: adminInfo?.company,
+                    });
+                    if (!scannerPayload) return null;
+                    return (
+                      <div className="rounded-lg border border-border bg-muted/40 p-3 flex flex-col items-center gap-2 text-center">
+                        <span className="text-[11px] font-medium text-muted-foreground">
+                          {paymentType} Scanner ({formatCurrency(Number(customAmount || proofPayment.amount), proofPayment.currency as Currency)})
+                        </span>
+                        <div className="p-2 bg-white rounded-md border border-border">
+                          <img
+                            src={getQrCodeImageUrl(scannerPayload, 140)}
+                            alt={`${paymentType} Payment Scanner`}
+                            className="w-32 h-32 mx-auto"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
 
               <div className="space-y-1">
                 <Label htmlFor="proof-screenshot">Upload Screenshot Receipt</Label>

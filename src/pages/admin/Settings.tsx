@@ -30,6 +30,10 @@ export default function Settings() {
   const [address, setAddress] = useState("");
   const [expiryHours, setExpiryHours] = useState<number>(24);
   const [logoText, setLogoText] = useState("");
+  const [upiId, setUpiId] = useState("akhilthadaka1@ybl");
+  const [razorpayEmail, setRazorpayEmail] = useState("");
+  const [razorpayKeyId, setRazorpayKeyId] = useState("");
+  const [paypalEmail, setPaypalEmail] = useState("");
 
   // Initialize form fields from user data
   useState(() => {
@@ -40,6 +44,10 @@ export default function Settings() {
       setAddress((user as any).address || "");
       setExpiryHours((user as any).rejectedPaymentsExpiryHours !== undefined ? (user as any).rejectedPaymentsExpiryHours : 24);
       setLogoText((user as any).logoText || "Strategic Brand");
+      setUpiId((user as any).upiId || "akhilthadaka1@ybl");
+      setRazorpayEmail((user as any).razorpayEmail || "");
+      setRazorpayKeyId((user as any).razorpayKeyId || "");
+      setPaypalEmail((user as any).paypalEmail || "");
     }
   });
 
@@ -47,6 +55,7 @@ export default function Settings() {
     mutationFn: (body: Record<string, unknown>) => apiFetch("/auth/profile", { method: "PATCH", body: JSON.stringify(body) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["auth-user"] });
+      qc.invalidateQueries({ queryKey: ["admin-info"] });
       toast({ title: "Settings Updated ✅", description: "Your settings have been saved." });
     },
     onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
@@ -335,7 +344,7 @@ export default function Settings() {
               <Badge className="bg-emerald-500/10 text-emerald-500 border-emerald-500/20 border">Active</Badge>
             </div>
           </div>
-          <form onSubmit={(e) => { e.preventDefault(); updateProfile.mutate({ rejectedPaymentsExpiryHours: expiryHours }); }} className="space-y-4">
+          <form onSubmit={(e) => { e.preventDefault(); updateProfile.mutate({ rejectedPaymentsExpiryHours: expiryHours, upiId: upiId.trim(), razorpayEmail: razorpayEmail.trim(), razorpayKeyId: razorpayKeyId.trim(), paypalEmail: paypalEmail.trim() }); }} className="space-y-4">
             <div className="space-y-1.5">
               <Label htmlFor="rejected-expiry">Auto-Hide Rejected Payments for Client</Label>
               <select
@@ -357,8 +366,44 @@ export default function Settings() {
               </p>
             </div>
             <div className="space-y-1.5">
-              <Label>UPI ID / Bank Account</Label>
-              <Input defaultValue="akhilthadaka1@ybl" readOnly className="bg-muted/40" />
+              <Label htmlFor="upi-id">UPI ID / Bank Account</Label>
+              <Input
+                id="upi-id"
+                value={upiId}
+                onChange={(e) => setUpiId(e.target.value)}
+                placeholder="e.g. name@ybl"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="razorpay-email">Default Razorpay Email</Label>
+                <Input
+                  id="razorpay-email"
+                  type="email"
+                  value={razorpayEmail}
+                  onChange={(e) => setRazorpayEmail(e.target.value)}
+                  placeholder="razorpay@example.com"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="paypal-email">Default PayPal Email</Label>
+                <Input
+                  id="paypal-email"
+                  type="email"
+                  value={paypalEmail}
+                  onChange={(e) => setPaypalEmail(e.target.value)}
+                  placeholder="paypal@example.com"
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="razorpay-key">Razorpay Key ID (Optional — for live Checkout)</Label>
+              <Input
+                id="razorpay-key"
+                value={razorpayKeyId}
+                onChange={(e) => setRazorpayKeyId(e.target.value)}
+                placeholder="rzp_test_... or rzp_live_..."
+              />
             </div>
             <Button type="submit" disabled={updateProfile.isPending} className="w-full sm:w-auto">
               {updateProfile.isPending ? "Saving..." : "Save Payment Config"}
