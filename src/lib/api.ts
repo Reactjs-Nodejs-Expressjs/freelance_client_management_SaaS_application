@@ -9,16 +9,32 @@ if (window.location.hostname !== "localhost" && window.location.hostname !== "12
 }
 const BASE = rawBase;
 
+let memoryToken: string | null = null;
+
 export function getToken(): string | null {
-  return localStorage.getItem("sbs_token");
+  try {
+    return localStorage.getItem("sbs_token") || memoryToken;
+  } catch {
+    return memoryToken;
+  }
 }
 
 export function setToken(token: string): void {
-  localStorage.setItem("sbs_token", token);
+  memoryToken = token;
+  try {
+    localStorage.setItem("sbs_token", token);
+  } catch {
+    // Fallback to in-memory token when browser storage is blocked
+  }
 }
 
 export function clearToken(): void {
-  localStorage.removeItem("sbs_token");
+  memoryToken = null;
+  try {
+    localStorage.removeItem("sbs_token");
+  } catch {
+    // Ignore storage access errors when blocked
+  }
 }
 
 export async function apiFetch<T = any>(path: string, options: RequestInit = {}): Promise<T> {
@@ -39,6 +55,9 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
   });
 
   if (!res.ok) {
+    if (res.status === 401 && path === "/auth/me") {
+      clearToken();
+    }
     const err = await res.json().catch(() => ({}));
     throw new Error(err?.error || `HTTP ${res.status}`);
   }
